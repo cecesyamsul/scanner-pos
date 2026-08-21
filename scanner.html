@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Barcode - Kasir</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#111; color:#fff; margin:0; padding:16px; text-align:center; }
+  #reader { width: 100%; max-width: 420px; margin: 16px auto; border-radius: 10px; overflow: hidden; }
+  h1 { font-size: 18px; margin-bottom: 4px; }
+  p.hint { color: #999; font-size: 13px; margin-top: 0; }
+  #status { margin-top: 14px; font-size: 14px; color: #7fd8b8; min-height: 20px; }
+  button { margin-top: 16px; padding: 10px 22px; border-radius: 8px; border: none; background: #0f6b5c; color: #fff; font-size: 14px; cursor: pointer; }
+</style>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+</head>
+<body>
+  <h1>📷 Scan Barcode</h1>
+  <p class="hint">Halaman ini terbuka di tab terpisah supaya kamera bisa diakses langsung.</p>
+  <div id="reader"></div>
+  <div id="status">Meminta izin kamera...</div>
+  <button onclick="window.close()">Tutup Tab Ini</button>
+
+  <script>
+    var html5QrCode = new Html5Qrcode('reader');
+    var sudahKirim = false;
+
+    function kirimHasil(code) {
+      if (sudahKirim) return;
+      sudahKirim = true;
+      document.getElementById('status').textContent = 'Terdeteksi: ' + code + ' — mengirim ke tab kasir...';
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ type: 'barcode-scanned', code: code }, '*');
+        setTimeout(function () { window.close(); }, 700);
+      } else {
+        document.getElementById('status').textContent =
+          'Terdeteksi: ' + code + '  (tab kasir tidak terhubung, buka scanner ini lewat tombol di aplikasi kasir, jangan langsung dari address bar)';
+      }
+    }
+
+    html5QrCode.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: 240 },
+      function (decodedText) { kirimHasil(decodedText); },
+      function () { /* abaikan frame yang gagal dibaca */ }
+    ).then(function () {
+      document.getElementById('status').textContent = 'Arahkan kamera ke barcode...';
+    }).catch(function (err) {
+      document.getElementById('status').textContent = 'Gagal akses kamera: ' + err;
+    });
+  </script>
+</body>
+</html>
