@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<!--
+  printer.html
+  ============
+  Host file ini di tempat yang sama dengan scanner.html kamu (GitHub Pages,
+  Netlify, dll — wajib HTTPS), lalu isi URL-nya di EXTERNAL_PRINTER_URL
+  pada Script.html aplikasi kasir.
+
+  Fungsi halaman ini:
+  1. Dibuka sebagai jendela popup terpisah dari aplikasi kasir (window.open),
+     supaya bisa memakai Web Bluetooth API (tidak bisa dipakai di dalam
+     iframe sandbox Apps Script).
+  2. User memilih & pasangkan printer thermal Bluetooth-nya di sini.
+  3. Setelah terhubung, halaman ini menerima data struk lewat postMessage
+     dari jendela utama (window.opener), lalu mengubahnya jadi perintah
+     ESC/POS dan mengirimkannya ke printer.
+  4. Status koneksi/cetak dikirim balik ke jendela utama lewat postMessage,
+     supaya UI aplikasi kasir bisa diperbarui.
+
+  Catatan: UUID service/characteristic Bluetooth berbeda-beda tergantung
+  merk printer. Yang dipakai di sini adalah UUID umum untuk printer thermal
+  BLE murah (mirip pola SPP). Kalau printer kamu tidak terdeteksi, cek
+  dokumentasi resmi printer/app resminya untuk UUID yang sesuai, lalu
+  tambahkan ke PRINTER_SERVICE_UUIDS / PRINTER_CHAR_UUIDS di bawah.
+-->
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pairing Printer Bluetooth</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #123d2a;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 24px;
+      text-align: center;
+      box-sizing: border-box;
+    }
+    h2 { margin: 0 0 8px 0; }
+    p { color: rgba(255,255,255,0.75); font-size: 13.5px; margin: 0 0 20px 0; }
+    button {
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      padding: 12px 22px;
+      border: none;
+      border-radius: 999px;
+      background: #1f7a4d;
+      color: #fff;
+      cursor: pointer;
+      margin-bottom: 10px;
+      width: 100%;
+      max-width: 280px;
+    }
+    button:hover { background: #17663f; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: rgba(255,255,255,0.12); }
+    #status {
+      margin-top: 16px;
+      font-size: 13px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 10px;
+      padding: 10px 14px;
+      max-width: 300px;
+    }
+  </style>
+</head>
+<body>
+  <h2>🖨️ Hubungkan Printer</h2>
+  <p>Pastikan Bluetooth aktif dan printer thermal-mu sudah menyala,<br>lalu klik tombol di bawah.</p>
+
+  <button id="connectBtn" onclick="doConnect()">🔗 Cari & Hubungkan Printer</button>
+  <button class="secondary" onclick="window.close()">Tutup</button>
+
+  <div id="status">Belum terhubung.</div>
+
+  <script>
+    var PRINTER_SERVICE_UUIDS = [
+      '000018f0-0000-1000-8000-00805f9b34fb',
+      '0000ff00-0000-1000-8000-00805f9b34fb'
+    ];
+    var PRINTER_CHAR_UUIDS = [
+      '00002af1-0000-1000-8000-00805f9b34fb',
+      '0000ff02-0000-1000-8000-00805f9b34fb'
+    ];
+
+    var device = null;
+    var characteristic = null;
+
+    function setStatus(msg) {
+      document.getElementById('status').textContent = msg;
+    }
+
+    function notifyOpener(payload) {
+      if (window.opener) window.opener.postMessage(payload, '*');
+    }
+
+    function findCharacteristic(server) {
+      function tryNext(idx) {
+        if (idx >= PRINTER_SERVICE_UUIDS.length) return Promise.reject(new Error('Service printer tidak ditemukan'));
+        return server.getPrimaryService(PRINTER_SERVICE_UUIDS[idx])
+          .then(function (service) { return service.getCharacteristic(PRINTER_CHAR_UUIDS[idx]); })
+          .catch(function () { return tryNext(idx + 1); });
+      }
+      return tryNext(0);
+    }
+
+    function doConnect() {
+      if (!navigator.bluetooth) {
+        setStatus('Browser ini tidak mendukung Web Bluetooth.');
+        notifyOpener({ type: 'printer-error', message: 'Browser tidak mendukung Web Bluetooth' });
+        return;
+      }
+
+      var btn = document.getElementById('connectBtn');
+      btn.disabled = true;
+      setStatus('Membuka daftar printer...');
+
+      navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: PRINTER_SERVICE_UUIDS
+      }).then(function (dev) {
+        device = dev;
+        setStatus('Menghubungkan ke ' + (dev.name || 'printer') + '...');
+        device.addEventListener('gattserverdisconnected', function () {
+          characteristic = null;
+          setStatus('Printer terputus.');
+          notifyOpener({ type: 'printer-disconnected' });
+        });
+        return device.gatt.connect();
+      }).then(function (server) {
+        return findCharacteristic(server);
+      }).then(function (ch) {
+        characteristic = ch;
+        var name = (device && device.name) || 'Printer Bluetooth';
+        setStatus('Terhubung: ' + name);
+        notifyOpener({ type: 'printer-connected', name: name });
+        btn.disabled = false;
+      }).catch(function (err) {
+        btn.disabled = false;
+        if (err && err.name === 'NotFoundError') {
+          setStatus('Pemilihan printer dibatalkan.');
+          return;
+        }
+        setStatus('Gagal terhubung: ' + err.message);
+        notifyOpener({ type: 'printer-error', message: err.message });
+      });
+    }
+
+    function sendBytes(bytes) {
+      if (!characteristic) {
+        notifyOpener({ type: 'printer-error', message: 'Printer belum terhubung' });
+        return;
+      }
+      var CHUNK = 180;
+      var i = 0;
+      function next() {
+        if (i >= bytes.length) {
+          notifyOpener({ type: 'printer-print-done' });
+          return;
+        }
+        var chunk = bytes.slice(i, i + CHUNK);
+        i += CHUNK;
+        characteristic.writeValue(chunk).then(next).catch(function (err) {
+          notifyOpener({ type: 'printer-error', message: err.message });
+        });
+      }
+      next();
+    }
+
+    /* ---- ESC/POS builder (sama seperti di Script.html aplikasi kasir) ---- */
+    function repeatChar(ch, n) { var s = ''; for (var i = 0; i < n; i++) s += ch; return s; }
+    function padRightTrim(str, len) {
+      str = String(str);
+      if (str.length > len) return str.substring(0, len);
+      while (str.length < len) str += ' ';
+      return str;
+    }
+    function formatRupiahPlain(n) { return 'Rp' + (Math.round(Number(n) || 0)).toLocaleString('id-ID'); }
+    function gabungKiriKanan(kiri, kanan, width) {
+      kiri = String(kiri); kanan = String(kanan);
+      var sisa = width - kiri.length - kanan.length;
+      if (sisa < 1) {
+        var maxKiri = Math.max(0, width - kanan.length - 1);
+        kiri = kiri.substring(0, maxKiri);
+        sisa = width - kiri.length - kanan.length;
+      }
+      return kiri + repeatChar(' ', Math.max(1, sisa)) + kanan;
+    }
+    function escposTextEncode(str) { return String(str).replace(/[^\x00-\x7F]/g, ''); }
+
+    function buildEscPosReceipt(struk, paperSize) {
+      var width = (paperSize === '80') ? 48 : 32;
+      var bytes = [];
+      function push(arr) { arr.forEach(function (b) { bytes.push(b); }); }
+      function text(s) {
+        var t = escposTextEncode(s);
+        for (var i = 0; i < t.length; i++) bytes.push(t.charCodeAt(i));
+      }
+      function nl() { bytes.push(0x0A); }
+
+      push([0x1B, 0x40]);
+      push([0x1B, 0x61, 0x01]);
+      push([0x1B, 0x45, 0x01]);
+      text('STRUK BELANJA'); nl();
+      push([0x1B, 0x45, 0x00]);
+      text(struk.id_transaksi); nl();
+      push([0x1B, 0x61, 0x00]);
+      text(repeatChar('-', width)); nl();
+
+      (struk.items || []).forEach(function (it) {
+        text(padRightTrim(it.nama_produk, width)); nl();
+        var kiri = it.qty + ' ' + it.satuan + ' x ' + formatRupiahPlain(it.harga_satuan);
+        var kanan = formatRupiahPlain(it.subtotal);
+        text(gabungKiriKanan(kiri, kanan, width)); nl();
+      });
+
+      text(repeatChar('-', width)); nl();
+      text(gabungKiriKanan('Total', formatRupiahPlain(struk.total), width)); nl();
+      text(gabungKiriKanan('Bayar', formatRupiahPlain(struk.bayar), width)); nl();
+      push([0x1B, 0x45, 0x01]);
+      text(gabungKiriKanan('Kembali', formatRupiahPlain(struk.kembalian), width)); nl();
+      push([0x1B, 0x45, 0x00]);
+      nl(); nl(); nl();
+      push([0x1D, 0x56, 0x42, 0x00]);
+
+      return new Uint8Array(bytes);
+    }
+
+    window.addEventListener('message', function (e) {
+      if (!e.data || !e.data.type) return;
+      if (e.data.type === 'print-receipt') {
+        setStatus('Mencetak struk ' + (e.data.struk && e.data.struk.id_transaksi || '') + '...');
+        var bytes = buildEscPosReceipt(e.data.struk, e.data.paperSize);
+        sendBytes(bytes);
+      } else if (e.data.type === 'disconnect-printer') {
+        try { if (device && device.gatt.connected) device.gatt.disconnect(); } catch (err) {}
+        characteristic = null;
+        setStatus('Printer diputuskan.');
+      }
+    });
+  </script>
+</body>
+</html>
